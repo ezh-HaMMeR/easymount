@@ -111,8 +111,17 @@ internal sealed class DriveSession : IDisposable
         return Guid.TryParseExact(value, "N", out id);
     }
 
+    internal static string ReadPassword(Profile profile)
+    {
+        if (string.IsNullOrEmpty(profile.Password)) return "";
+        byte[] plain = ProtectedData.Unprotect(Convert.FromBase64String(profile.Password),
+            null, DataProtectionScope.CurrentUser);
+        try { return Utf8.GetString(plain); }
+        finally { Array.Clear(plain, 0, plain.Length); }
+    }
+
     internal Profile SaveProfile(Profile previous, string name, string address, string drive,
-        string user, string password, Func<string, bool> confirmPlainHttp)
+        string user, string password, Func<string, bool> confirm, bool reuseSavedPassword = false)
     {
         if (previous != null && IsActive(previous))
             throw new InvalidOperationException("Сначала отключите диск.");
@@ -130,17 +139,20 @@ internal sealed class DriveSession : IDisposable
         if (drive.Length == 1) drive += ":";
         if (drive.Length != 2 || drive[0] < 'A' || drive[0] > 'Z' || drive[1] != ':')
             throw new ArgumentException("Введите букву диска от A до Z.");
+        bool sameAccount = previous != null && previous.Address == uri.AbsoluteUri && previous.User == user;
+        if (reuseSavedPassword && !sameAccount && user.Length != 0
+            && !confirm("URL или пользователь изменились. Использовать сохранённый пароль для новых реквизитов?"))
+            return null;
         if (uri.Scheme == "http" && user.Length != 0
-            && !confirmPlainHttp("HTTP передаёт учётные данные без шифрования. Сохранить подключение?"))
+            && !confirm("HTTP передаёт учётные данные без шифрования. Сохранить подключение?"))
             return null;
 
-        bool sameAccount = previous != null && previous.Address == uri.AbsoluteUri && previous.User == user;
         string secret = "";
-        if (user.Length != 0)
+        if (user.Length != 0 && password.Length != 0)
         {
-            if (password.Length == 0 && sameAccount)
+            if (reuseSavedPassword)
                 secret = previous.Password;
-            else if (password.Length != 0)
+            else
             {
                 if (password.IndexOfAny(new[] { '\r', '\n' }) >= 0)
                     throw new ArgumentException("Пароль должен содержать одну строку.");
@@ -206,14 +218,8 @@ internal sealed class DriveSession : IDisposable
         WindowsMount.EnsureMountConsole();
 
         Directory.CreateDirectory(Path.Combine(home, "logs"));
-        string password = "";
-        if (!string.IsNullOrEmpty(profile.Password))
-        {
-            byte[] plain = ProtectedData.Unprotect(Convert.FromBase64String(profile.Password),
-                null, DataProtectionScope.CurrentUser);
-            try { password = WindowsMount.Obscure(rclone, Utf8.GetString(plain)); }
-            finally { Array.Clear(plain, 0, plain.Length); }
-        }
+        string plainPassword = ReadPassword(profile);
+        string password = plainPassword.Length == 0 ? "" : WindowsMount.Obscure(rclone, plainPassword);
         report("Подключение диска " + profile.Drive + "…");
         Process child = WindowsMount.Start(rclone, profile, password,
             Path.Combine(home, "cache", profile.Id), LogPath(profile));

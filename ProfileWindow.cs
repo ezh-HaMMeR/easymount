@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Windows.Forms;
 
 internal sealed class ProfileWindow : Form
@@ -44,16 +45,24 @@ internal sealed class ProfileWindow : Form
         drive.SelectedItem = profile == null ? letters.Reverse().FirstOrDefault(letter =>
             !session.Profiles.Any(existing => existing.Drive == letter) && !WindowsMount.IsDrivePresent(letter))
             : profile.Drive;
+        string savedPassword = "";
+        string hint = "Для анонимного доступа оставьте пользователя и пароль пустыми.";
         if (profile != null)
         {
             name.Text = profile.Name;
             address.Text = profile.Address;
             user.Text = profile.User;
+            try
+            {
+                savedPassword = DriveSession.ReadPassword(profile);
+                password.Text = savedPassword;
+                if (savedPassword.Length != 0)
+                    hint = "Чтобы удалить сохранённый пароль, очистите поле.";
+            }
+            catch (CryptographicException) { hint = "Сохранённый пароль недоступен. Введите его заново."; }
+            catch (FormatException) { hint = "Сохранённый пароль недоступен. Введите его заново."; }
         }
 
-        string hint = profile != null && !string.IsNullOrEmpty(profile.Password)
-            ? "Оставьте пароль пустым, чтобы сохранить его для того же URL и пользователя."
-            : "Для анонимного доступа оставьте пользователя и пароль пустыми.";
         var help = new Label
         {
             Text = hint, AutoSize = true, ForeColor = SystemColors.GrayText,
@@ -81,9 +90,11 @@ internal sealed class ProfileWindow : Form
         {
             try
             {
+                string enteredPassword = password.Text;
                 SavedProfile = session.SaveProfile(profile, name.Text, address.Text, drive.Text, user.Text,
-                    password.Text, message => MessageBox.Show(this, message, Text, MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
+                    enteredPassword, message => MessageBox.Show(this, message, Text, MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes,
+                    reuseSavedPassword: savedPassword.Length != 0 && enteredPassword == savedPassword);
                 if (SavedProfile != null) DialogResult = DialogResult.OK;
             }
             catch (Exception error)
